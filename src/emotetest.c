@@ -14,7 +14,9 @@ static void boot(void){
  assert(start_pet(bytes,len,area,1));environment(area,win,1);
 }
 #include "quick.h"
+static int halfNow(void){return plate>=SWISH0?(plate-SWISH0)/(18*SWISH_N)==1:plate>=HALF_START&&plate<SCRATCH0;}
 static int shutNow(void){
+ if(plate>=SWISH0)return (plate-SWISH0)/(18*SWISH_N)==2;
  if(plate>=HALF_START)return 0;
  if(plate>=TAIL_START)return (plate-TAIL_START)%6>=3;
  return plate>=111;
@@ -37,25 +39,25 @@ int main(void){
    assert(hit((int)(x-f.x),(int)(y-f.y)));
    if(menu)command(idQ(&q,5));
    else {down(x,y);run(x,y,3);up(x,y);}
-   run(x,y,8);assert(plate>=HALF_START);
+   run(x,y,8);assert(halfNow());
    run(x,y,28);assert(shutNow());
-   run(x,y,28);assert(plate>=HALF_START);
-   run(x,y,20);assert(!shutNow()&&plate<HALF_START&&tracking(oldIndex));count++;
+   run(x,y,28);assert(halfNow());
+   run(x,y,20);assert(!shutNow()&&!halfNow()&&tracking(oldIndex));count++;
   }
   if(!sideOn){
    int mask=0,blinks=0,last=0;
    for(int i=0;i<1360;i++){
     run(x,y,1);mask|=1<<tailPose;if(!last&&shutNow())blinks++;last=shutNow();
    }
-   assert((mask&14)==14&&blinks>=2);
+   assert((mask&0x1557800)==0x1557800&&!(mask&0xaa8000)&&blinks>=2);
   }
  }
  printf("%d touch + menu cases half / closed / half / open, tracking intact. Tail and spontaneous blink OK\n",count);
  int actions[]={STRETCH,FOOD,TOY,BALL};
  for(int j=0;j<4;j++){
   run(-500,-500,160);command(actions[j]);int shut=0;
-  for(int i=0;i<310;i++){run(-500,-500,1);if(!queueLength&&mode!=REST&&(shutNow()||plate>=HALF_START))shut++;}
+  for(int i=0;i<310;i++){run(-500,-500,1);if(!queueLength&&mode!=REST&&(shutNow()||halfNow()))shut++;}
   printf("action %d expression ticks %d\n",actions[j],shut);assert(shut>5);
  }
- free(bytes);
+ free(bytes);return 0;
 }

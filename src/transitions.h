@@ -13,7 +13,10 @@ static void push(Route *r,int k){
 static Route branch(int k){
  Route r={0};
  push(&r,k);
- if(k>=F_MEAL1&&k<=F_MEAL9){
+ if(k>=SCRATCH0&&k<BREATH0){
+  // Lower the visible hind paw before leaving a seated pose.
+  for(int j=(k-SCRATCH0>10?10:k-SCRATCH0-1);j>=0;j--)push(&r,SCRATCH0+j);
+ }else if(k>=F_MEAL1&&k<=F_MEAL9){
   if(k==F_MEAL9)push(&r,F_MEAL7);
   if(k>=F_MEAL4)push(&r,F_MEAL3);
   if(k>=F_MEAL2)push(&r,F_MEAL2);
@@ -137,7 +140,15 @@ static void checkHoverReturn(double mx,double my){
 static Frame showTransition(void){
  int k=pendingFrames[stepIndex],d=pendingDir[stepIndex];
  f.x=ir(cx-side*.5);f.y=ir(baseY-side*.875);f.size=(int)side;
- render(k,d,f.size);
+ int visible=looking(k)&&tailPose?SWISH0+(k-F_GAZE1)*SWISH_N+tailPose-10:k;
+ // Only turns entering/leaving seated attention carry the tail.
+ // Preserve the neutral mirror seam for a standing direction reversal.
+ if(k==F_BRIDGE9&&(seated||(mode==LOOK&&looking(attentionPose)&&stepIndex+1==queueLength))){
+  int bend=seated&&tailPose>=10?tailPose:16;
+  visible=SWISH0+(F_GAZE5-F_GAZE1)*SWISH_N+bend-10;
+ }
+ render(visible,d,f.size);oldIndex=k;
+ if(!looking(k)&&visible==k)seated=tailPose=0;
  shownPose=k;firstStep=0;
  f.delay=15;
  return f;

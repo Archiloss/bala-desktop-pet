@@ -10,3 +10,5 @@ python3 expressions.py
 clang -O2 fringe.c -o ../fringe
 ../fringe < ../verify.raw > ../clean.raw
 python3 -c "from pack import *; encode(np.memmap('../clean.raw','u1','r').reshape(-1,480,480,4))"
+mv ../verify.raw ../base.raw
+python3 extra.py

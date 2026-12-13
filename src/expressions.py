@@ -3,7 +3,7 @@ from pack import *
 import re
 a=np.fromfile('../verify.raw','u1').reshape(-1,480,480,4)
 def read(name):return cv2.imread('v2/'+name+'.png')
-b=read('pace'); lids=read('lids'); t=read('moods')
+b=read('long'); lids=read('lids'); t=read('moods')
 def matte(im):
  m=np.clip((248.-im.min(2))/26,0,1)
  n,l,s,_=cv2.connectedComponentsWithStats(np.uint8(m>.48))
@@ -23,13 +23,13 @@ for j in range(16):
  floor=np.where(p[:,:,3]>127)[0].max()+1
  q=put(p,r,49,420-round(floor*r))
  # Consistent neutral cream balance across new gait plates.
- q[:,:,:3]=np.minimum(q[:,:,3:],q[:,:,:3]*[1.004,1.012,1.017])
+ q[:,:,:3]=np.minimum(q[:,:,3:],q[:,:,:3]*[1.004,1.012,1.017]+np.clip((q[:,:,1:2].astype(float)-48)/50,0,1)*np.clip((244.-q[:,:,1:2])/52,0,1)*[19,10,0])
  a[86+j]=q
  # find pupil within opaque fur
- sub=q[220:270,376:406]
- y,x=np.unravel_index(np.where(sub[:,:,3]>250,cv2.GaussianBlur(sub[:,:,1],(5,5),0),255).argmin(),(50,30))
- x+=376;y+=220
- eyes[86+j]=np.array([[x,y,14,12],[x+19,y-4,5,10]])
+ sub=q[235:280,418:443]
+ y,x=np.unravel_index(np.where(sub[:,:,3]>250,cv2.GaussianBlur(sub[:,:,1],(5,5),0),255).argmin(),(45,25))
+ x+=418;y+=235
+ eyes[86+j]=np.array([[x,y,12,11]])
  print(j,x,y)
 a[60]=a[107];eyes[60]=eyes[107]
 a.tofile('../uncalibrated.raw')
@@ -39,9 +39,22 @@ for k,boxes in eyes.items():
   yy,xx=np.ogrid[-h:h,-w:w]
   mask=((xx+.5)*2/(w+1))**2+((yy+.5)*2/(h+1))**2
   l=p[:,:,1]*1.
-  weight=np.clip((1.07-mask)*5,0,1)*np.clip((l-22)/14,0,1)*np.clip((164-l)/37,0,1)*(p[:,:,3]==255)
-  wgt=weight[:,:,None]
-  p[:,:,:3]=np.rint(p[:,:,:3]*(1-wgt)+l[:,:,None]*[.855,1.032,.802]*wgt)
+  # Retain the native lash line, pupil, catchlight and warm fur.
+  # A foreshortened gaze exposes only a thin band of iris.
+  b,g,r=p[:,:,:3].astype(float).transpose(2,0,1)
+  edge=np.clip((.80-mask)*5,0,1)
+  if h<=10:edge*=np.clip((.61-mask)*6,0,1)
+  pigment=np.clip((g-29)/16,0,1)*np.clip((113-g)/35,0,1)*np.clip((32-(r-g))/18,0,1)
+  if 68<=k<=85 and k not in (74,75,76):
+   # The head-on source has an amber inner iris. Accept warm pigment
+   # within the inner boundary, keeping the outer lash line intact.
+   inner=((xx+.5)*2/(w+1))**2+((yy-.15)*2/(h+1))**2
+   edge=np.clip((.93-inner)*6,0,1)
+   pigment=np.clip((g-24)/12,0,1)*np.clip((149-g)/37,0,1)
+  weight=edge*pigment*(p[:,:,3]==255)
+  lum=.30*r+.59*g+.11*b
+  target=lum[:,:,None]*[.91,1.071,.894]
+  p[:,:,:3]=np.rint(p[:,:,:3]+(target-p[:,:,:3])*weight[:,:,None])
 Path('../eyes.json').write_text(__import__('json').dumps({k:v.tolist() for k,v in eyes.items()}))
 # Centres of photographed closed lids on the generated contact sheet.
 pairs=[(87,118,140,119),(321,119,371,119),(553,119,605,117),(784,117,819,122),(1003,120,1058,119),

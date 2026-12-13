@@ -21,24 +21,8 @@ static void finish(int k){
    }
   }
  }
- for(int j=0;j<2;j++){
-  Iris r=iris[k][j];
-  if(!r.w)continue;
-  for(int y=r.y-r.h/2-1;y<=r.y+r.h/2+1;y++)
-   for(int x=r.x-r.w/2-1;x<=r.x+r.w/2+1;x++){
-    double u=(2*(x-r.x)+1.)/(r.w+1.),v=(2*(y-r.y)+1.)/(r.h+1.);
-    if(k>=F_GAZE7&&k<=F_GAZE9)v*=1.22;
-    double d=u*u+v*v;
-    U8 *p=frame[y][x];int l=(p[2]*3+p[1]*6+p[0]+5)/10;
-    if(d>1.1||p[3]!=255||l<25||l>166)continue;
-    // Preserve the dark pupil, black lash line and specular glints.
-    int weight=clip((int)((1.04-d)*790),256);
-    weight=weight*clip((l-24)*14,256)/256;
-    weight=weight*clip((151-l)*9,256)/256;
-    int rgb[]={l*101/100,l*109/100,l*93/100};
-    for(int c=0;c<3;c++)p[c]=(p[c]*(256-weight)+rgb[c]*weight+128)>>8;
-   }
- }
+ // Iris calibration is done once, after pose registration.
+
 }
 int main(void){
  FILE *in=fopen("../original.raw","rb"),*out=fopen("atlas.bin","wb"),*test=fopen("../verify.raw","wb");

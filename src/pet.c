@@ -21,9 +21,9 @@ static double absd(double x){return x<0?-x:x;}
 static int ir(double x){return (int)(x+(x>=0?.5:-.5));}
 static Word number(const Byte *p){return p[0]|(Word)p[1]<<8|(Word)p[2]<<16|(Word)p[3]<<24;}
 // Each frame is an independent LZ4 block. All offsets and expansion lengths are bounded.
-static int unpack(int i){
+static int decode(int i,Byte *base,int size){
  const Byte *p=atlas+number(atlas+4*i), *end=atlas+number(atlas+4*i+4);
- Byte *base=(Byte*)source,*dst=base,*last=base+sizeof source;
+ Byte *dst=base,*last=base+size;
  while(p<end){
   int token=*p++,literal=token>>4,match=4+(token&15);
   if(literal==15){int v;do{if(p==end||literal>(int)sizeof source)return 0;literal+=v=*p++;}while(v==255);}
@@ -40,6 +40,19 @@ static int unpack(int i){
   while(match--){*dst=dst[-dist];++dst;}
  }
  return 0;
+}
+// Lossless delta coding only. Copy the precomputed rectangle byte-for-byte.
+// The same lower rows occur in all three eyelid exposures.
+static int unpack(int i){
+ if(i<0||i>=PLATES)return 0;
+ if(i<SWISH0)return decode(i,(Byte*)source,sizeof source);
+ int n=i-SWISH0,k=n/SWISH_N,lid=k/18;
+ int key=(lid==0?F_GAZE1:lid==1?HALF_START:111)+k%18;
+ static Word rect[95][140];
+ if(!decode(key,(Byte*)source,sizeof source)||
+    !decode(SWISH0+n%(18*SWISH_N),(Byte*)rect,sizeof rect))return 0;
+ for(int j=0;j<95;j++)__builtin_memcpy(source+(315+j)*RES+80,rect[j],sizeof rect[j]);
+ return 1;
 }
 static Word lerp(Word a,Word b,Word k){
  Word mask=0x00ff00ff;
@@ -224,6 +237,7 @@ static int valid(void){return ledge.t>=topEdge()&&ledge.t<work.b-side*.14&&min2(
 static double leftOf(int p){return p==EDGE?max2(leftEdge(),ledge.l+side*.27):leftEdge();}
 static double rightOf(int p){return p==EDGE?min2(rightEdge(),ledge.r-side*.27):rightEdge();}
 static double floorOf(int p){return p==EDGE?rail(ledge):p==CEILING?topEdge():work.b;}
+static int seated,tailPose,tailGoal;
 #include "transitions.h"
 // A pointer placed just behind the paws should not become a distant
 // target because the cat was still slowing down when it arrived.
@@ -250,7 +264,9 @@ static double moodRandom(void){
 // Eye states are independent of gaze selection. Only relaxed stillness
 // allows a long doze. Intentional pointer motion wakes via a brief squint.
 static int eyelidState(double x,double y){
- int active=pressed||clockS<chaseUntil||absd(x-quietX)+absd(y-quietY)>side*.035;
+ int alert=pressed||clockS<chaseUntil;
+ // Distant pointer movement should not keep a resting cat awake.
+ int active=(alert||mode!=REST)&&(absd(x-quietX)+absd(y-quietY)>side*.035);
  if(active||!quietMode){
   quietX=x;quietY=y;quietSince=clockS;quietMode=1;
   if(blinkEnd>clockS){
@@ -265,30 +281,48 @@ static int eyelidState(double x,double y){
  }
  if(clockS>=blinkAt&&!active){
   double quiet=clockS-quietSince;
-  int nap=quiet>5.5&&napCycle%3==1;
-  int squint=quiet>2&&napCycle%3==2;
+  int nap=!alert&&quiet>5.5&&napCycle%3==1;
+  int squint=!alert&&quiet>2&&napCycle%3==2;
   napCycle++;
   halfUntil=clockS+(nap?.52:squint?.78:.19)+moodRandom()*.12;
   closeUntil=halfUntil+(nap?1.1+moodRandom()*.85:squint?0:.26+moodRandom()*.19);
   blinkEnd=closeUntil+(nap?.62:squint?.23:.26)+moodRandom()*.13;
-  blinkAt=blinkEnd+2.65+moodRandom()*1.7;
+  blinkAt=blinkEnd+1.95+moodRandom()*1.15;
  }
  if(clockS>=blinkEnd)return 0;
  return clockS<halfUntil||clockS>=closeUntil?1:2;
 }
-static int seated,tailPose,tailGoal;
+
 static double tailTick;
+static int returning,tucking;
 static int expression(int id,double mx,double my){
  int front=looking(id);
- if(!front){seated=tailPose=tailGoal=0;}
+ if(!front){seated=tailPose=tailGoal=returning=tucking=0;}
  else if(!seated){
-  seated=1;swishAt=clockS+.55+variation()*.8;
- }else if(clockS>=swishAt){
-  tailGoal=tailPose>=2?1:3;
-  tailTick=clockS;swishAt=clockS+1.45+variation()*3.8;
+  // Arrive with the tail already resting beside the haunch.
+  seated=1;tucking=returning=0;tailPose=16;tailGoal=16;swishAt=clockS+.65;tailTick=clockS+.075;
+ }else if(mode==LOOK&&hover-clockS<.73&&clockS>=chaseUntil&&!pressed){
+  if(!tucking){tucking=1;returning=0;tailGoal=16;tailTick=clockS;}
+ }else if(tucking){
+  tucking=0;tailGoal=16;tailTick=clockS;swishAt=clockS+1.2;
+ }else if(tailPose==tailGoal&&clockS>=swishAt){
+  if(returning){tailGoal=16;returning=0;}
+  else if(tailPose==16){tailGoal=variation()<.7?10:11;}
+  else{tailGoal=variation()<.6?24:25;returning=1;}
+  tailTick=clockS;
  }
  if(front&&tailPose!=tailGoal&&clockS>=tailTick){
-  tailPose+=tailGoal>tailPose?1:-1;tailTick=clockS+.126;
+  int dir=tailGoal>tailPose?1:-1;
+  tailPose+=dir;
+  // Thin only nearly identical poses, symmetrically on the return.
+  if(tailPose>=15&&tailPose<=23&&(tailPose&1))tailPose+=dir;
+  // One exposure per callback even after a stall. Ease at the tip.
+  double period=tucking?.056:tailPose>21?.085:.071;
+  tailTick=clockS+period;
+  if(tailPose==tailGoal){
+   if(tailPose==16){returning=0;swishAt=clockS+.95+variation()*2.6;}
+   else swishAt=clockS+.08+variation()*.25;
+  }
  }
  int lid=0;
  if(tracking(id)||id==F_BRIDGE2||id==F_JUMP1||id==F_JUMP9){
@@ -299,18 +333,57 @@ static int expression(int id,double mx,double my){
  if(mode==PLAY)lid=(id==F_PLAY1&&age>.07&&age<.34)||(id==F_PLAY9&&age>1.9);
  if(mode==YARN)lid=(id==F_BALL1&&age>.06&&age<.32)||(id==F_BALL9&&age>1.45);
  if(mode==DOWN&&id==F_SLEEP5)lid=!wake&&age>.35;
+ if(front&&tailPose)return SWISH0+(lid*18+id-F_GAZE1)*SWISH_N+tailPose-10;
  if(lid==1){
-  if(front&&tailPose)return HALF_TAIL+(id-F_GAZE1)*3+tailPose-1;
   return HALF_START+eyelids[id]-111;
  }
  int closed=lid==2;
- if(front&&tailPose)return TAIL_START+(id-F_GAZE1)*6+closed*3+tailPose-1;
+
  return closed?eyelids[id]:id;
 }
 static void stroke(void){
  caress=clockS+1.24;blinkEnd=0;blinkAt=clockS+3.4+moodRandom()*1.5;hover=clockS+1.5;
 }
+// Idle-only gesture. Keep both planted front paws through the repeated strokes.
+static int grooming,phaseG,strokes;
+static int lungStep,lungPeak,lungDirection;
+static double breathAt,breathRate;
+static int breathe(void){
+ if(clockS>=breathAt){
+  if(!lungStep){
+   lungPeak=5+(int)(variation()*3);
+   breathRate=.89+.24*variation();lungDirection=1;
+  }
+  lungStep+=lungDirection;
+  double gap=lungDirection>0?.165:.225;
+  if(lungStep==lungPeak){lungDirection=-1;gap=.21;}
+  else if(lungStep==0)gap=.29+.35*variation();
+  else if(lungStep<3)gap*=1.12;
+  breathAt=clockS+gap*breathRate;
+ }
+ return BREATH0+lungStep;
+}
+static double dueG,nextG;
+static const int scratchSeq[]={0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,14,13,12,11,10,9,8,7,6,5,4,3,2,1,0};
+static int scratch(double mx,double my){
+ if(!grooming){
+  if(clockS<dueG||age<2.65||pressed||drag||hover>clockS||chaseUntil>clockS||
+     absd(mx-cx)+absd(my-baseY+.41*side)<side*1.85||oldIndex!=F_BRIDGE2)return -1;
+  phaseG=0;grooming=1;strokes=1+(int)(variation()*2);
+  nextG=clockS+.08;dueG=clockS+32+variation()*48;
+ }
+ if(!pressed&&clockS>=nextG){
+  if(phaseG==20&&strokes>0){phaseG=11;strokes--;}
+  else phaseG++;
+  if(phaseG==sizeof scratchSeq/sizeof *scratchSeq){grooming=0;age=0;return -1;}
+  int step=scratchSeq[phaseG];
+  nextG=clockS+(step<6?.089:step<10?.071:.046);
+ }
+ return SCRATCH0+scratchSeq[phaseG];
+}
 static void act(int motion,double seconds){
+ grooming=0;
+ if(motion==DOZE){lungStep=0;breathAt=clockS+.26;}
  if(motion!=LOOK&&motion!=LOVE)caress=0;
  if(motion!=LOOK||clockS>=chaseUntil)brakeDrift=0;
  settle=0;
@@ -360,10 +433,10 @@ void environment(RectD r,RectD e,double dpi){
  }else baseY=floorOf(place);
 }
 int start_pet(const Byte *data,unsigned long long length,RectD r,double dpi){
- int total=PLATES;
+ int total=BLOCKS;
  if(!data||length<4u*(total+1)||number(data)!=4u*(total+1)||number(data+total*4)!=length)return 0;
  for(int i=0;i<total;i++)if(number(data+4*i)>=number(data+4*i+4))return 0;
- quietMode=napCycle=0;blinkAt=clockS+1.65;caress=blinkEnd=0;seated=tailPose=tailGoal=0;atlas=data;plate=oldIndex=-1;work=r;scale=dpi;resizePet();cx=r.l+(r.r-r.l)*.78;baseY=r.b;
+ grooming=0;dueG=clockS+5+variation()*8;quietMode=napCycle=0;blinkAt=clockS+1.65;caress=blinkEnd=0;seated=tailPose=tailGoal=0;atlas=data;plate=oldIndex=-1;work=r;scale=dpi;resizePet();cx=r.l+(r.r-r.l)*.78;baseY=r.b;
 #ifndef BALA_NATIVE_PLATE
  f.pixels=(const Byte*)pixels;
 #endif
@@ -513,12 +586,12 @@ Frame tick(double dt,double mx,double my){
   if(stepIndex<queueLength)return showTransition();
   queueLength=0;age=0;dt=0;
  }
- if(!pressed||drag)age+=dt;
- if(!pressed&&!fixed&&mode==REST&&absd(mx-cx)+absd(my-baseY+side*.414)>side*1.8&&clockS>=autoAt&&nSurfaces>0&&place==GROUND&&chaseUntil<=clockS){
+ if((!pressed||drag)&&!grooming)age+=dt;
+ if(!grooming&&!pressed&&!fixed&&mode==REST&&absd(mx-cx)+absd(my-baseY+side*.414)>side*1.8&&clockS>=autoAt&&nSurfaces>0&&place==GROUND&&chaseUntil<=clockS){
   autoAt=clockS+24;
   if(choose(0))fly(EDGE,selectedX,-1);
  }
- if(!pressed&&age>=deadline){
+ if(!grooming&&!pressed&&age>=deadline){
   if(mode==LOVE&&profile(attentionPose)&&hover>clockS){
    // Release the petting gesture without leaving the visible pose.
    mode=LOOK;age=0;deadline=1.5;
@@ -603,7 +676,7 @@ Frame tick(double dt,double mx,double my){
     watchSide(x,y,dt);
    }else if(profile(attentionPose)&&clockS>=hover)aim(F_BRIDGE2);
   }else if(chasing||hover>clockS){
-   if(mode==REST)act(LOOK,2);
+   if(mode==REST){act(LOOK,2);if(queueLength)return showTransition();}
    deadline=age+1.5;
    if(near){
     settle+=min2(dt,.05);
@@ -641,12 +714,15 @@ Frame tick(double dt,double mx,double my){
  if(mode==LOOK)id=attentionPose;
  else if(mode==LOVE)id=profile(attentionPose)?attentionPose:F_BRIDGE2;
  else if(mode==REST||mode==HELD||id==F_SLEEP1)id=F_BRIDGE2;
- int visual=expression(id,mx,my);
+ int g=mode==REST?scratch(mx,my):-1;
+ if(g>=0)id=g;
+ if(mode==DOZE)id=F_SLEEP9;
+ int visual=g>=0?g:mode==DOZE?breathe():id==F_SLEEP9?BREATH0:expression(id,mx,my);
  render(visual,facing,(int)side);
  // Route interruptions by skeleton pose. Cache and hit-test the actual exposure.
  if(plate==visual)oldIndex=id;
  shownPose=id;
- f.delay=profile(attentionPose)&&attentionPose!=requestedPose?16:mode==DOZE?110:mode==REST?62:mode==LOOK?(attentionPose==requestedPose?25:16):(mode==STRIDE||mode==DASH||mode==FLY||drag)?15:25;
+ f.delay=grooming?15:profile(attentionPose)&&attentionPose!=requestedPose?16:mode==DOZE?(int)bound((breathAt-clockS)*1000+1,18,110):mode==REST?62:mode==LOOK?(attentionPose==requestedPose?25:16):(mode==STRIDE||mode==DASH||mode==FLY||drag)?15:25;
  return f;
 }
 const unsigned char *full_resolution(void){return (const Byte*)source;}
