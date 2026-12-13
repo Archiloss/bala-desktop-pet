@@ -1,0 +1,15 @@
+.DS_Store
+__pycache__/
+*.raw
+/*.app/
+/*.exe
+/winbuild/
+/eyes.json
+/plates.json
+/finish
+/fringe
+/check
+/demo
+/*.log
+/private/
+/.venv/
