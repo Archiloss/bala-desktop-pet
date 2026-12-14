@@ -3,7 +3,7 @@ from pack import *
 import re
 a=np.fromfile('../verify.raw','u1').reshape(-1,480,480,4)
 def read(name):return cv2.imread('v2/'+name+'.png')
-b=read('long'); lids=read('lids'); t=read('moods')
+b=read('coat'); lids=read('lids'); t=read('moods')
 def matte(im):
  m=np.clip((248.-im.min(2))/26,0,1)
  n,l,s,_=cv2.connectedComponentsWithStats(np.uint8(m>.48))
@@ -19,18 +19,31 @@ eyes={int(i):np.array(list(map(int,re.findall(r'\d+',v)))).reshape(-1,4) for i,v
 for j in range(16):
  y,x=round(j//4*313.5),round(j%4*313.5)
  p=matte(b[y:y+313,x:x+313])
- r=1.36
+ r=1.34
  floor=np.where(p[:,:,3]>127)[0].max()+1
- q=put(p,r,49,420-round(floor*r))
+ q=put(p,r,33,420-round(floor*r))
  # Consistent neutral cream balance across new gait plates.
- q[:,:,:3]=np.minimum(q[:,:,3:],q[:,:,:3]*[1.004,1.012,1.017]+np.clip((q[:,:,1:2].astype(float)-48)/50,0,1)*np.clip((244.-q[:,:,1:2])/52,0,1)*[19,10,0])
+ q[:,:,:3]=np.minimum(q[:,:,3:],q[:,:,:3]*[.978,.96,.94])
  a[86+j]=q
  # find pupil within opaque fur
- sub=q[235:280,418:443]
- y,x=np.unravel_index(np.where(sub[:,:,3]>250,cv2.GaussianBlur(sub[:,:,1],(5,5),0),255).argmin(),(45,25))
- x+=418;y+=235
- eyes[86+j]=np.array([[x,y,12,11]])
+ sub=q[241:254,385:406]
+ y,x=np.unravel_index(np.where(sub[:,:,3]>250,cv2.GaussianBlur(sub[:,:,1],(5,5),0),255).argmin(),(13,21))
+ x+=385;y+=241
+ y=max(244,y)
+ eyes[86+j]=np.array([[x,y,13,12],[x+21,y-1,6,9]])
  print(j,x,y)
+# Keep the whole standing plate and its eyelid registration in one coordinate system.
+for k in range(102,111):
+ eyes[k][:,:2]=np.rint((eyes[k][:,:2]-[29,420])*(.834/.815)+[24,420]).astype(int)
+# Separate full exposure, one forepaw lifting, matched to the same floor.
+for k,name in [(61,'lift'),(5,'drop')]:
+ p=matte(read(name)[400:1150,60:1160])
+ a[k]=np.zeros_like(a[0])
+ z=cv2.resize(p,None,fx=.382,fy=.382,interpolation=cv2.INTER_AREA)
+ top=156 if k==61 else 154
+ a[k,top:top+len(z),23:23+z.shape[1]]=z
+ a[k,:,:,:3]=np.minimum(a[k,:,:,3:],a[k,:,:,:3]*[.987,.965,.937])
+ eyes[k]=np.array([[397,top+78,14,14],[417,top+76,6,11]])
 a[60]=a[107];eyes[60]=eyes[107]
 a.tofile('../uncalibrated.raw')
 for k,boxes in eyes.items():

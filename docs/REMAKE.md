@@ -10,7 +10,7 @@
 ```bash
 git clone https://github.com/Archiloss/bala-desktop-pet.git
 cd bala-desktop-pet
-git switch -c my-cat v1.9.3
+git switch -c my-cat v1.9.4
 cd src
 bash build-mac.sh
 bash build-win.sh
@@ -85,8 +85,9 @@ bash build-win.sh
 | --- | --- |
 | sleep、blink、meal、motion、play、ball、jump、bridge、stride | 1536 × 1024 RGBA。以原表格位为准，blink 在 timeline.py 中单独取样。 |
 | gaze、soft、profile | 前两张 1254 × 1254，侧身 1536 × 1024。校准角度、眼高和脚底。 |
-| pass、swing、cross、mid | 保留旧步态注册编号，最终行走帧由 long 覆盖。重跑完整脚本仍要提供。 |
-| long | 1254 × 1254 RGB，白底 16 格。expressions.py 逐格去底、等比放置并定位眼睛。 |
+| pass、swing、cross、mid | 保留旧步态注册编号，最终行走帧由 coat 覆盖。重跑完整脚本仍要提供。 |
+| lift、drop | 两张 1254 × 1254 白底整猫照片式生成图，分别对应 61 和 5。起步时依次抬爪、放低尾巴，停步时逆序播放。两帧共用原有过渡时间，低刷新率可能跳过其中一帧。 |
+| coat | 1254 × 1254 RGB，白底 16 格。expressions.py 逐格去底、等比放置并定位眼睛。 |
 | lids、drowsy、moods | 前两张 1145 × 1373，后者 1086 × 1448。重新记录眼睑中心和尾根位置。 |
 
 [pack.py](../src/pack.py) 根据透明度和连通区域提取主体，多数九宫格要求恰好 9 个大于 20000 像素的主体。用相同的解剖参照标定比例，站立态脚底对齐 y=420。不要为了让趴下的猫和站立一样高而放大。换图时检查 timeline.py 的 shifts、pack.py 的 width 和定位、colour.h 的眼区，以及 expressions.py 的 pairs、halfPairs、裁切区域、步态瞳孔搜索范围和尾根重叠断言。绿色校色专为吧啦设置，其他眼色需同时改 finish.c 与 expressions.py。图标来自 blink 的首张画面。
@@ -110,7 +111,7 @@ python3 colourtest.py
 clang -O2 test.c -o ../check && ../check
 ```
 
-本次 1.9.3 的 atlas.bin SHA-256 为 `bd0064d498841f9e008d7ec10bc0b6e62cb96608aa1c576b8317961353134b6f`。不同库版本可能影响压缩字节或取样。timeline.py 注册基础帧，finish.c 准备底图，expressions.py 加入步态、慢眨和摆尾组合，fringe.c 清理步态轮廓。extra.py 追加挠颈、呼吸和摆尾。像素采用预乘透明度 BGRA。664 个小端 32 位偏移对应 375 个完整画面块和 288 个共享尾部块，均用 LZ4 压缩。解码时将 140 × 95 的尾部块放回 (80,315)。未改图集时可跳过所有生成依赖。
+本次 1.9.4 的 atlas.bin SHA-256 为 `21aea0805ee584e66ef8b2013da13b0676b69341734ecd56078660c8f6c6f0f7`。不同库版本可能影响压缩字节或取样。timeline.py 注册基础帧，finish.c 准备底图，expressions.py 加入步态、慢眨和摆尾组合，fringe.c 清理步态轮廓。extra.py 追加挠颈、呼吸和摆尾。像素采用预乘透明度 BGRA。664 个小端 32 位偏移对应 375 个完整画面块和 288 个共享尾部块，均用 LZ4 压缩。解码时将 140 × 95 的尾部块放回 (80,315)。未改图集时可跳过所有生成依赖。
 
 <a id="test"></a>
 ## 4　动作、调试和验收

@@ -7,8 +7,8 @@
 <key>CFBundleExecutable</key><string>Bala</string>
 <key>CFBundleIconFile</key><string>Bala</string>
 <key>CFBundleInfoDictionaryVersion</key><string>6.0</string>
-<key>CFBundleShortVersionString</key><string>1.9.3</string>
-<key>CFBundleVersion</key><string>27</string>
+<key>CFBundleShortVersionString</key><string>1.9.4</string>
+<key>CFBundleVersion</key><string>28</string>
 <key>CFBundlePackageType</key><string>APPL</string>
 <key>LSUIElement</key><true/>
 <key>NSHighResolutionCapable</key><true/>

@@ -85,5 +85,5 @@ if __name__=='__main__':
   mid=extract('mid',.875,shifts=[9,0,0,0,0,0,0,0,11]),
   swing=extract('swing',.932,shifts=[0,6,0,3,2,0,-2,0,-2]),
   **{'pass':extract('pass',.922,shifts=[0,0,0,4,0,10,7,-1,0])})
- groups['profile']=extract('profile',.815,'profile')
+ groups['profile']=extract('profile',.834,'profile')
  build(groups)

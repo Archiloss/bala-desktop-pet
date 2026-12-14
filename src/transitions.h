@@ -141,6 +141,13 @@ static Frame showTransition(void){
  int k=pendingFrames[stepIndex],d=pendingDir[stepIndex];
  f.x=ir(cx-side*.5);f.y=ir(baseY-side*.875);f.size=(int)side;
  int visible=looking(k)&&tailPose?SWISH0+(k-F_GAZE1)*SWISH_N+tailPose-10:k;
+ // Split the existing step handoff without adding a callback or extending
+ // the turn. Show the lower tail next to the walking cycle in either direction.
+ if(k==F_BRIDGE3){
+  int intoWalk=(mode==STRIDE||mode==DASH)&&stepIndex+1==queueLength;
+  int outOfWalk=stepIndex==0&&!intoWalk;
+  if((intoWalk&&elapsed>=posePeriod*.5)||(outOfWalk&&elapsed<posePeriod*.5))visible=F_STRIDE7;
+ }
  // Only turns entering/leaving seated attention carry the tail.
  // Preserve the neutral mirror seam for a standing direction reversal.
  if(k==F_BRIDGE9&&(seated||(mode==LOOK&&looking(attentionPose)&&stepIndex+1==queueLength))){
@@ -148,7 +155,7 @@ static Frame showTransition(void){
   visible=SWISH0+(F_GAZE5-F_GAZE1)*SWISH_N+bend-10;
  }
  render(visible,d,f.size);oldIndex=k;
- if(!looking(k)&&visible==k)seated=tailPose=0;
+ if(!looking(k)&&(visible==k||k==F_BRIDGE3))seated=tailPose=0;
  shownPose=k;firstStep=0;
  f.delay=15;
  return f;

@@ -1,4 +1,4 @@
-"""Export all rendered plates and rebuild a 1.9.3 atlas from sparse RGBA edits."""
+"""Export all rendered plates and rebuild a 1.9.4 atlas from sparse RGBA edits."""
 from pathlib import Path
 import argparse, ctypes as ct, os, struct
 import numpy as np

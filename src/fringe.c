@@ -56,7 +56,7 @@ static void clean(void){
 int main(void){
  for(int k=0;k<PLATES;k++){
   assert(fread(p,1,sizeof p,stdin)==sizeof p);
-  int gait=k>=F_PASS8&&k<=F_PASS7;
+  int gait=(k>=F_PASS8&&k<=F_PASS7)||k==F_BRIDGE3||k==F_STRIDE7;
   if(gait)clean();
   assert(fwrite(gait?out:p,1,sizeof p,stdout)==sizeof p);
  }

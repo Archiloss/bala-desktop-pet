@@ -56,7 +56,7 @@ def extract(name,width,method='alpha',shifts=None,align='center'):
   sx=RES/2-center*width
   if name=='profile':
    # Locked camera. Same scale & registration across all nine cells.
-   sx=29-512*(j%3)*width
+   sx=24-512*(j%3)*width
    sy=420-(318+(0,341.5,683)[j//3])*width
   if shifts:sx+=shifts[j]
   if sx+x*width<4 or sx+(x+w)*width>RES-4:sx=max(4-x*width,min(sx,RES-4-(x+w)*width))

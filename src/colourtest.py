@@ -2,7 +2,7 @@ from pathlib import Path
 import numpy as np,re
 load=lambda n:np.fromfile('../'+n+'.raw','u1').reshape(-1,480,480,4)
 old=load('uncalibrated');new=load('verify')[:111]
-fixed=list(range(86))+list(range(102,111))
+fixed=[i for i in range(86) if i not in (5,61)]+list(range(102,111))
 assert np.array_equal(old[fixed,:,:,3],new[fixed,:,:,3])
 assert (new[86:102,:,:,3]<=old[86:102,:,:,3]).all()
 score=[]
