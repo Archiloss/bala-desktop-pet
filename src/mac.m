@@ -1,5 +1,7 @@
 #import <Cocoa/Cocoa.h>
 #import <QuartzCore/QuartzCore.h>
+#import <CoreVideo/CoreVideo.h>
+#import <dispatch/dispatch.h>
 #include "pet.h"
 #include "anim.h"
 #include <stdio.h>
@@ -17,6 +19,9 @@ static double benchStart,benchSeconds=12.0;
 static __strong id benchActivity;
 static NSPoint benchPointer;
 static int useBenchPointer;
+static CVDisplayLinkRef displayLink;
+static CGDirectDisplayID displayID;
+static int displayQueued,displayRunning;
 static RectD convert(NSRect r){return (RectD){NSMinX(r),top-NSMaxY(r),NSMaxX(r),top-NSMinY(r)};}
 static NSPoint pointer(void){if(useBenchPointer)return benchPointer;NSPoint p=NSEvent.mouseLocation;return NSMakePoint(p.x,top-p.y);}
 static NSScreen *atPoint(NSPoint p){for(NSScreen *s in NSScreen.screens)if(NSPointInRect(p,s.frame))return s;return NSScreen.mainScreen;}
@@ -72,7 +77,17 @@ static RectD windowEdge(RectD area){
 @property BOOL testing;
 -(void)paint;
 -(void)refresh;
+-(void)syncDisplay;
 @end
+static CVReturn displayFired(CVDisplayLinkRef link,const CVTimeStamp *inNow,const CVTimeStamp *inOutputTime,CVOptionFlags flagsIn,CVOptionFlags *flagsOut,void *ctx){
+ if(!__sync_bool_compare_and_swap(&displayQueued,0,1))return kCVReturnSuccess;
+ Host *host=(__bridge Host*)ctx;
+ dispatch_async(dispatch_get_main_queue(),^{
+  [host paint];
+  __sync_lock_test_and_set(&displayQueued,0);
+ });
+ return kCVReturnSuccess;
+}
 @implementation QuickPanel
 -(BOOL)canBecomeKeyWindow{return YES;}
 -(void)resignKeyWindow{[super resignKeyWindow];if(self.visible)[_owner finishQuick:0];}
@@ -163,6 +178,24 @@ static RectD windowEdge(RectD area){
  BOOL menuOpen,barOpen;
  int steps,changes;
 }
+-(void)syncDisplay{
+ NSScreen *s=bench?NSScreen.mainScreen:(_panel.screen?:NSScreen.mainScreen);
+ NSNumber *n=s.deviceDescription[@"NSScreenNumber"];
+ CGDirectDisplayID d=n?n.unsignedIntValue:CGMainDisplayID();
+ if(displayLink&&displayID==d)return;
+ int wasRunning=displayRunning;
+ if(displayLink){CVDisplayLinkStop(displayLink);CVDisplayLinkRelease(displayLink);displayLink=NULL;displayRunning=0;displayQueued=0;}
+ CVDisplayLinkRef link=NULL;
+ if(CVDisplayLinkCreateWithCGDisplay(d,&link)==kCVReturnSuccess){
+  CVDisplayLinkSetOutputCallback(link,displayFired,(__bridge void*)self);
+  displayLink=link;displayID=d;
+  if(wasRunning&&CVDisplayLinkStart(link)==kCVReturnSuccess)displayRunning=1;
+  if(traceFp){
+   CVTime t=CVDisplayLinkGetNominalOutputVideoRefreshPeriod(link);
+   fprintf(traceFp,"LINK display=%u period_ms=%.3f running=%d\n",(unsigned)d,t.timeValue?1000.0*t.timeValue/t.timeScale:0,displayRunning);
+  }
+ }
+}
 -(void)applicationDidFinishLaunching:(NSNotification*)n {
  NSBundle *bundle=NSBundle.mainBundle;
  if(!bench&&!_testing&&[NSRunningApplication runningApplicationsWithBundleIdentifier:bundle.bundleIdentifier].count>1){[NSApp terminate:nil];return;}
@@ -193,6 +226,7 @@ static RectD windowEdge(RectD area){
  }
  if(bench)benchStart=CACurrentMediaTime();
  prev=CACurrentMediaTime();checkAt=prev+.3;
+ [self syncDisplay];
  [self paint];if(!bench)[_panel orderFrontRegardless];
  if(_testing){
   printf("window=%ld visible=%d transparent=%d nonactivating=%d items=%ld\n",(long)_panel.windowNumber,_panel.isVisible,!_panel.isOpaque,!_panel.canBecomeKeyWindow,(long)_actions.numberOfItems);
@@ -264,7 +298,7 @@ static RectD windowEdge(RectD area){
  if(action)[self performID:action];
  if(!menuOpen)[self paint];
 }
--(void)applicationDidChangeScreenParameters:(NSNotification*)note{[self finishQuick:0];checkAt=0;}
+ -(void)applicationDidChangeScreenParameters:(NSNotification*)note{[self finishQuick:0];[self syncDisplay];checkAt=0;}
 -(void)syncMenu:(NSMenu*)menu{
  for(NSMenuItem *i in menu.itemArray){
   if(i.submenu)[self syncMenu:i.submenu];
@@ -336,6 +370,11 @@ static RectD windowEdge(RectD area){
     [NSApp terminate:nil];return;
    }
   }
+ if(displayLink&&f.delay<=50){
+  if(!displayRunning&&CVDisplayLinkStart(displayLink)==kCVReturnSuccess)displayRunning=1;
+  if(displayRunning)return;
+ }
+ if(displayRunning){CVDisplayLinkStop(displayLink);displayRunning=0;}
  [_timer invalidate];
  _timer=[NSTimer timerWithTimeInterval:f.delay*.001 target:self selector:@selector(timerFired:) userInfo:nil repeats:NO];
  [NSRunLoop.mainRunLoop addTimer:_timer forMode:NSRunLoopCommonModes];
@@ -354,6 +393,7 @@ int main(int argc,char** argv){
   if(bs&&atof(bs)>0)benchSeconds=atof(bs);
   __attribute__((objc_precise_lifetime)) Host *host=[Host new];host.testing=argc==2&&!strcmp(argv[1],"--smoke");
   app.delegate=host;[app run];(void)host;
+  if(displayLink){CVDisplayLinkStop(displayLink);CVDisplayLinkRelease(displayLink);displayLink=NULL;displayRunning=0;}
   if(benchActivity)[[NSProcessInfo processInfo] endActivity:benchActivity];
   if(traceFp)fclose(traceFp);
  }
