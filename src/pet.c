@@ -78,7 +78,10 @@ static int blendOk(int a,int b){
  if(a<0||b<0)return 0;
  int ga=a>=F_PASS8&&a<=F_PASS7,gb=b>=F_PASS8&&b<=F_PASS7;
  if(ga&&gb)return 1;
- return a>=SWISH0&&b>=SWISH0;
+ // A head turn changes the head itself; dissolving it would read as a
+ // trailing, slow turn. Fade only tail/lid changes at the same gaze.
+ return a>=SWISH0&&b>=SWISH0&&
+  ((a-SWISH0)/SWISH_N)%18==((b-SWISH0)/SWISH_N)%18;
 }
 #endif
 static void render(int idx,int dir,int dim){
@@ -216,7 +219,9 @@ static void observe(double x,double y,double dt){
  if(target!=requestedPose){requestedPose=target;attentionAge=0;}
  if(target==attentionPose){attentionAge=0;return;}
  attentionAge+=min2(.04,dt);
- if(attentionAge<.047)return;
+ // Follow one 60 Hz pointer sample; the sector overlap still owns its
+ // neighbours, but a head turn must no longer wait out the old 50 ms lock.
+ if(attentionAge<.015)return;
  attentionAge=0;
  int a=(attentionPose-F_GAZE1)%9,b=(target-F_GAZE1)%9;
  int ax=a%3-1,ay=a/3-1,bx=b%3-1,by=b/3-1;
@@ -260,8 +265,9 @@ static void watchSide(double x,double y,double dt){
  if(requestedPose!=target){requestedPose=target;attentionAge=0;}
  if(attentionPose==target){attentionAge=0;return;}
  attentionAge+=step;
- // Do not dip while a new horizontal turn is still pending.
- if(attentionAge<.058 && yawAge<.095 && !(pitchAge>=.095 && tx==u))return;
+ // Ordinary turns follow one pointer sample; keep the longer 58 ms lock
+ // only at the threshold seams, where it damps hand tremor.
+ if(attentionAge<((seamX||seamY)?.058:.015) && yawAge<.095 && !(pitchAge>=.095 && tx==u))return;
  yawAge=pitchAge=attentionAge=0;
  // A change of column is not a change in gaze height. Step through
  // the centre column in the same row, even on a complete reversal.
@@ -656,13 +662,20 @@ Frame tick(double dt,double mx,double my){
  int chasing=clockS<chaseUntil && mode!=FLY && !drag;
  if(chasing&&!pressed){
   // Pounces use the actual pointer and landing coordinates.
-  if(my<baseY-side*.618)brakeDrift=0;
+  int high=my<baseY-side*.618;
+  if(high)brakeDrift=0;
   double gap=chaseGap(mx);
   if(absd(gap)>.41||gap*brakeDrift>=0)brakeDrift=0;
-  if(mode!=DASH && absd(gap)>.41){
+  // A high pointer is pursued with the existing leap, including while
+  // already running toward it. Land under the pointer and resume.
+  int pounce=high&&clockS>=nextPounce&&baseY>topEdge()+side*.16&&my>=work.t&&mx>=work.l&&mx<=work.r;
+  if(mode==DASH&&pounce&&gap*facing>0&&absd(gap)<=1.){
+   nextPounce=clockS+1.6;fly(place,cx+gap*side,-1);
+   arc=bound(baseY-my-side*.469,side*.22,baseY-topEdge()+side*.1);restTime=0;
+  }else if(mode!=DASH && absd(gap)>.41){
    if(gap*facing<0){turnWait+=dt;if(turnWait>.115){facing=-facing;turnWait=0;act(DASH,31);restTime=0;}}
    else{turnWait=0;act(DASH,31);restTime=0;}
-  }else if(mode==LOOK&&gap*facing<-.24&&my>=baseY-side*.618){
+  }else if(mode==LOOK&&gap*facing<-.24&&!high){
    // Close, behind and steady: collect the feet and turn in place.
    restTime=0;turnWait+=min2(.05,dt);
    if(turnWait>=.14){
@@ -670,8 +683,8 @@ Frame tick(double dt,double mx,double my){
    }
   }else if(mode!=DASH){
    restTime+=dt;turnWait=0;
-   if(restTime>.5 && my<baseY-side*.618 && clockS>=nextPounce && baseY>topEdge()+side*.16 && my>=work.t && mx>=work.l&&mx<=work.r){
-    nextPounce=clockS+3.4;fly(place,cx+gap*side,-1);
+   if(restTime>.5 && pounce){
+    nextPounce=clockS+1.6;fly(place,cx+gap*side,-1);
     arc=bound(baseY-my-side*.469,side*.22,baseY-topEdge()+side*.1);restTime=0;
    }
   }
