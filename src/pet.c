@@ -1,4 +1,3 @@
-#include <string.h>
 #include "pet.h"
 #include "anim.h"
 typedef unsigned char Byte;
@@ -92,7 +91,7 @@ static void render(int idx,int dir,int dim){
 #endif
  if(idx!=plate){
   int fade=plate>=0&&idx>=0&&dim==oldSize&&dir==oldFacing&&blendOk(plate,idx);
-  if(fade)memcpy(sourcePrev,mixDrawn?mixBuffer:source,sizeof sourcePrev);
+  if(fade)__builtin_memcpy(sourcePrev,mixDrawn?mixBuffer:source,sizeof sourcePrev);
   if(!unpack(idx)){
 #ifdef BALA_NATIVE_PLATE
    plate=oldIndex=-1; // a damaged block may have left a partial decode
