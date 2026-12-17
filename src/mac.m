@@ -2,12 +2,23 @@
 #import <QuartzCore/QuartzCore.h>
 #include "pet.h"
 #include "anim.h"
+#include <stdio.h>
+#include <stdlib.h>
+#include <sys/resource.h>
 #include "quick.h"
 
 static CGFloat top;
 static BOOL holding;
+static FILE *traceFp;
+static int traceSched;
+static long traceSeq;
+static int bench,benchStage;
+static double benchStart,benchSeconds=12.0;
+static __strong id benchActivity;
+static NSPoint benchPointer;
+static int useBenchPointer;
 static RectD convert(NSRect r){return (RectD){NSMinX(r),top-NSMaxY(r),NSMaxX(r),top-NSMinY(r)};}
-static NSPoint pointer(void){NSPoint p=NSEvent.mouseLocation;return NSMakePoint(p.x,top-p.y);}
+static NSPoint pointer(void){if(useBenchPointer)return benchPointer;NSPoint p=NSEvent.mouseLocation;return NSMakePoint(p.x,top-p.y);}
 static NSScreen *atPoint(NSPoint p){for(NSScreen *s in NSScreen.screens)if(NSPointInRect(p,s.frame))return s;return NSScreen.mainScreen;}
 static RectD windowEdge(RectD area){
  Ledge objects[24];int count=0;
@@ -154,16 +165,19 @@ static RectD windowEdge(RectD area){
 }
 -(void)applicationDidFinishLaunching:(NSNotification*)n {
  NSBundle *bundle=NSBundle.mainBundle;
- if(!_testing&&[NSRunningApplication runningApplicationsWithBundleIdentifier:bundle.bundleIdentifier].count>1){[NSApp terminate:nil];return;}
+ if(!bench&&!_testing&&[NSRunningApplication runningApplicationsWithBundleIdentifier:bundle.bundleIdentifier].count>1){[NSApp terminate:nil];return;}
+ if(bench)benchActivity=[[NSProcessInfo processInfo] beginActivityWithOptions:NSActivityUserInitiated|NSActivityLatencyCritical reason:@"Bala hidden benchmark"];
  top=NSMaxY(NSScreen.screens.firstObject.frame);
  _data=[NSData dataWithContentsOfFile:[bundle pathForResource:@"atlas" ofType:@"bin"] options:NSDataReadingMappedIfSafe error:nil];
- NSScreen *screen=atPoint(NSEvent.mouseLocation);
+ NSScreen *screen=bench?NSScreen.mainScreen:atPoint(NSEvent.mouseLocation);
  if(!start_pet(_data.bytes,_data.length,convert(screen.visibleFrame),1)){fprintf(stderr,"Invalid animation data\n");exit(2);}
+ if(bench){RectD rr=convert(screen.visibleFrame);benchPointer=NSMakePoint(rr.r-100,rr.b-50);useBenchPointer=1;}
  _panel=[[Panel alloc]initWithContentRect:NSMakeRect(0,0,208,208) styleMask:NSWindowStyleMaskBorderless|NSWindowStyleMaskNonactivatingPanel backing:NSBackingStoreBuffered defer:NO];
  _panel.opaque=NO;_panel.backgroundColor=NSColor.clearColor;_panel.hasShadow=NO;_panel.hidesOnDeactivate=NO;
  _panel.level=NSFloatingWindowLevel;_panel.title=@"吧啦";_panel.ignoresMouseEvents=YES;
  _panel.collectionBehavior=NSWindowCollectionBehaviorCanJoinAllSpaces|NSWindowCollectionBehaviorFullScreenAuxiliary|NSWindowCollectionBehaviorIgnoresCycle;
  _panel.animationBehavior=NSWindowAnimationBehaviorNone;
+ if(bench)_panel.alphaValue=0;
  _view=[[PetView alloc]initWithFrame:NSMakeRect(0,0,208,208)];_view.host=self;_view.layer=[CALayer layer];_view.wantsLayer=YES;
  _view.layer.contentsGravity=kCAGravityResize;_view.layer.minificationFilter=kCAFilterTrilinear;
  _panel.contentView=_view;
@@ -171,12 +185,15 @@ static RectD windowEdge(RectD area){
  NSArray *names=[labels componentsSeparatedByString:@"\n"];
  _actions=[self build:trayIDs names:names];_actions.delegate=self;
 
- _item=[NSStatusBar.systemStatusBar statusItemWithLength:NSVariableStatusItemLength];
- _item.button.image=[NSImage imageWithSystemSymbolName:@"pawprint.fill" accessibilityDescription:@"吧啦"];
- if(!_item.button.image)_item.button.title=@"吧啦";
- _item.button.toolTip=@"吧啦 · 点这里喂饭、玩耍或退出";_item.menu=_actions;
+ if(!bench){
+  _item=[NSStatusBar.systemStatusBar statusItemWithLength:NSVariableStatusItemLength];
+  _item.button.image=[NSImage imageWithSystemSymbolName:@"pawprint.fill" accessibilityDescription:@"吧啦"];
+  if(!_item.button.image)_item.button.title=@"吧啦";
+  _item.button.toolTip=@"吧啦 · 点这里喂饭、玩耍或退出";_item.menu=_actions;
+ }
+ if(bench)benchStart=CACurrentMediaTime();
  prev=CACurrentMediaTime();checkAt=prev+.3;
- [self paint];[_panel orderFrontRegardless];
+ [self paint];if(!bench)[_panel orderFrontRegardless];
  if(_testing){
   printf("window=%ld visible=%d transparent=%d nonactivating=%d items=%ld\n",(long)_panel.windowNumber,_panel.isVisible,!_panel.isOpaque,!_panel.canBecomeKeyWindow,(long)_actions.numberOfItems);
   if(!_panel.isVisible||!_view.layer.contents||_actions.numberOfItems!=9)exit(3);
@@ -185,9 +202,18 @@ static RectD windowEdge(RectD area){
 }
 -(void)refresh{
  top=NSMaxY(NSScreen.screens.firstObject.frame);
- NSScreen *s=holding?atPoint(NSEvent.mouseLocation):(_panel.screen?:NSScreen.mainScreen);
+ NSScreen *s=bench?NSScreen.mainScreen:(holding?atPoint(NSEvent.mouseLocation):(_panel.screen?:NSScreen.mainScreen));
  RectD r=convert(s.visibleFrame);
- environment(r,windowEdge(r),1);checkAt=CACurrentMediaTime()+(on_ledge()?.067:holding?.085:.76);
+ double t0=CACurrentMediaTime();
+ RectD e=windowEdge(r);
+ double t1=CACurrentMediaTime();
+ // Benchmark runs never show the panel. Give the hidden run a stable ledge so
+ // the on-ledge refresh cadence is reproducible; real scans above stay measured.
+ if(bench){Ledge fake={{r.l+200,r.t+260,r.r-200,r.t+700},777777};e=fake.box;surfaces(&fake,1);}
+ environment(r,e,1);
+ double t2=CACurrentMediaTime();
+ if(traceFp)fprintf(traceFp,"ENV seq=%ld t=%.6f scan_ms=%.3f env_ms=%.3f ledge=%d\n",traceSeq++,t2,(t1-t0)*1000,(t2-t1)*1000,on_ledge());
+ checkAt=CACurrentMediaTime()+(on_ledge()?.067:holding?.085:.76);
 }
 -(NSMenu*)build:(const int*)ids names:(NSArray*)names{
  NSMenu *menu=[NSMenu new];
@@ -257,8 +283,11 @@ static RectD windowEdge(RectD area){
 -(void)paint{
  [_timer invalidate];if(menuOpen||barOpen)return;
  double now=CACurrentMediaTime();
+ double gap=now-prev;
  if(now>=checkAt)[self refresh];
  NSPoint m=pointer();Frame f=tick(now-prev,m.x,m.y);prev=now;_latest=f;
+ if(traceFp)fprintf(traceFp,"TICK seq=%ld t=%.6f gap_ms=%.3f sched_ms=%d delay_ms=%d dirty=%d size=%d steps=%d\n",traceSeq++,now,gap*1000,traceSched,f.delay,f.dirty,f.size,steps);
+ traceSched=f.delay;
  if(!holding)_panel.ignoresMouseEvents=!hit((int)(m.x-f.x),(int)(m.y-f.y));
  NSRect target=NSMakeRect(f.x,top-f.y-f.size,f.size,f.size);
  if(!NSEqualRects(target,_panel.frame))[_panel setFrame:target display:NO];
@@ -280,18 +309,33 @@ static RectD windowEdge(RectD area){
   [CATransaction commit];
   CGImageRelease(im);CGColorSpaceRelease(cs);CGDataProviderRelease(provider);changes++;
  }
- if(_testing){
-  ++steps;
-  if(steps==3){[self refresh];command(TOY);}
-  if(steps==20)command(WALK);
-  if(steps==44){command(LARGE);command(PERCH);}
-  if(steps==130){
-   printf("live window target=%d\n",on_ledge());
-   printf("ticks=%d changes=%d size=%d panel=%.0f/%.0f layer=%d\n",steps,changes,f.size,_panel.frame.size.width,_panel.frame.size.height,_view.layer.contents!=nil);fflush(stdout);
-   if(changes<5||f.size!=360||!_view.layer.contents)exit(4);
-   [NSApp terminate:nil];return;
+  if(bench){
+   ++steps;
+   double bt=CACurrentMediaTime()-benchStart;
+   if(benchStage==0&&bt>=1.0){command(TOY);benchStage=1;}
+   if(benchStage==1&&bt>=4.5){command(WALK);benchStage=2;}
+   if(benchStage==2&&bt>=7.0){command(LARGE);command(PERCH);benchStage=3;}
+   if(bt>=benchSeconds){
+    struct rusage ru;getrusage(RUSAGE_SELF,&ru);
+    double user=ru.ru_utime.tv_sec+ru.ru_utime.tv_usec/1e6;
+    double sys=ru.ru_stime.tv_sec+ru.ru_stime.tv_usec/1e6;
+    printf("bench elapsed=%.3f ticks=%d changes=%d size=%d visible=%d panel=%.0f/%.0f layer=%d ledge=%d cpu=%.3f/%.3f\n",bt,steps,changes,f.size,_panel.isVisible,_panel.frame.size.width,_panel.frame.size.height,_view.layer.contents!=nil,on_ledge(),user,sys);fflush(stdout);
+    if(traceFp)fflush(traceFp);
+    [NSApp terminate:nil];return;
+   }
+  }else if(_testing){
+   ++steps;
+   if(steps==3){[self refresh];command(TOY);}
+   if(steps==20)command(WALK);
+   if(steps==44){command(LARGE);command(PERCH);}
+   if(steps==130){
+    printf("live window target=%d\n",on_ledge());
+    printf("ticks=%d changes=%d size=%d visible=%d panel=%.0f/%.0f layer=%d\n",steps,changes,f.size,_panel.isVisible,_panel.frame.size.width,_panel.frame.size.height,_view.layer.contents!=nil);fflush(stdout);
+    if(changes<5||f.size!=360||!_view.layer.contents)exit(4);
+    if(traceFp)fflush(traceFp);
+    [NSApp terminate:nil];return;
+   }
   }
- }
  [_timer invalidate];
  _timer=[NSTimer timerWithTimeInterval:f.delay*.001 target:self selector:@selector(timerFired:) userInfo:nil repeats:NO];
  [NSRunLoop.mainRunLoop addTimer:_timer forMode:NSRunLoopCommonModes];
@@ -302,8 +346,16 @@ int main(int argc,char** argv){
  @autoreleasepool{
   NSApplication *app=NSApplication.sharedApplication;
   [app setActivationPolicy:NSApplicationActivationPolicyAccessory];
+  bench=argc==2&&!strcmp(argv[1],"--bench");
+  const char *tp=getenv("BALA_TRACE");
+  if(tp&&*tp)traceFp=fopen(tp,"a");
+  if(traceFp)setvbuf(traceFp,NULL,_IOLBF,0);
+  const char *bs=getenv("BALA_BENCH_SECONDS");
+  if(bs&&atof(bs)>0)benchSeconds=atof(bs);
   __attribute__((objc_precise_lifetime)) Host *host=[Host new];host.testing=argc==2&&!strcmp(argv[1],"--smoke");
   app.delegate=host;[app run];(void)host;
+  if(benchActivity)[[NSProcessInfo processInfo] endActivity:benchActivity];
+  if(traceFp)fclose(traceFp);
  }
  return 0;
 }
