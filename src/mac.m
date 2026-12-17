@@ -6,6 +6,7 @@
 #include "anim.h"
 #include <stdio.h>
 #include <stdlib.h>
+#include <pthread.h>
 #include <sys/resource.h>
 #include "quick.h"
 
@@ -14,7 +15,7 @@ static BOOL holding;
 static FILE *traceFp;
 static int traceSched;
 static long traceSeq;
-static int bench,benchStage;
+static int bench,benchStage,benchReal;
 static double benchStart,benchSeconds=12.0;
 static __strong id benchActivity;
 static NSPoint benchPointer;
@@ -25,7 +26,15 @@ static int displayQueued,displayRunning;
 static RectD convert(NSRect r){return (RectD){NSMinX(r),top-NSMaxY(r),NSMaxX(r),top-NSMinY(r)};}
 static NSPoint pointer(void){if(useBenchPointer)return benchPointer;NSPoint p=NSEvent.mouseLocation;return NSMakePoint(p.x,top-p.y);}
 static NSScreen *atPoint(NSPoint p){for(NSScreen *s in NSScreen.screens)if(NSPointInRect(p,s.frame))return s;return NSScreen.mainScreen;}
-static RectD windowEdge(RectD area){
+typedef struct {
+ Ledge items[24];int count;RectD first;double scanMs,scanAt;
+} WindowSnapshot;
+static dispatch_queue_t windowQueue;
+static pthread_mutex_t windowLock=PTHREAD_MUTEX_INITIALIZER;
+static int windowBusy,windowReady,windowHave;
+static WindowSnapshot windowPending,windowCurrent;
+static void scanWindows(RectD area,WindowSnapshot *out){
+ double t0=CACurrentMediaTime();
  Ledge objects[24];int count=0;
  NSArray *windows=CFBridgingRelease(CGWindowListCopyWindowInfo(kCGWindowListOptionOnScreenOnly|kCGWindowListExcludeDesktopElements,kCGNullWindowID));
  for(NSDictionary *info in windows){
@@ -36,8 +45,22 @@ static RectD windowEdge(RectD area){
   objects[count++]=(Ledge){{r.origin.x,r.origin.y,CGRectGetMaxX(r),CGRectGetMaxY(r)},[info[(id)kCGWindowNumber] unsignedLongLongValue]};
   if(count==24)break;
  }
- surfaces(objects,count);
- return count?objects[0].box:(RectD){0};
+ out->count=count;memcpy(out->items,objects,(size_t)count*sizeof(Ledge));
+ out->first=count?objects[0].box:(RectD){0};
+ out->scanMs=(CACurrentMediaTime()-t0)*1000;out->scanAt=CACurrentMediaTime();
+}
+static void windowScanRequest(RectD area){
+ if(!windowQueue)return;
+ pthread_mutex_lock(&windowLock);
+ int go=!windowBusy;if(go)windowBusy=1;
+ pthread_mutex_unlock(&windowLock);
+ if(!go)return;
+ dispatch_async(windowQueue,^{
+  @autoreleasepool{
+   WindowSnapshot s;scanWindows(area,&s);
+   pthread_mutex_lock(&windowLock);windowPending=s;windowReady=1;windowBusy=0;pthread_mutex_unlock(&windowLock);
+  }
+ });
 }
 @interface Panel:NSPanel
 @end
@@ -78,6 +101,7 @@ static RectD windowEdge(RectD area){
 -(void)paint;
 -(void)refresh;
 -(void)syncDisplay;
+-(void)applyScan;
 @end
 static CVReturn displayFired(CVDisplayLinkRef link,const CVTimeStamp *inNow,const CVTimeStamp *inOutputTime,CVOptionFlags flagsIn,CVOptionFlags *flagsOut,void *ctx){
  if(!__sync_bool_compare_and_swap(&displayQueued,0,1))return kCVReturnSuccess;
@@ -217,6 +241,7 @@ static CVReturn displayFired(CVDisplayLinkRef link,const CVTimeStamp *inNow,cons
  NSString *labels=[NSString stringWithContentsOfFile:[bundle pathForResource:@"menu" ofType:@"txt"] encoding:NSUTF8StringEncoding error:nil];
  NSArray *names=[labels componentsSeparatedByString:@"\n"];
  _actions=[self build:trayIDs names:names];_actions.delegate=self;
+ windowQueue=dispatch_queue_create("bala.window-scan",DISPATCH_QUEUE_SERIAL);
 
  if(!bench){
   _item=[NSStatusBar.systemStatusBar statusItemWithLength:NSVariableStatusItemLength];
@@ -234,16 +259,31 @@ static CVReturn displayFired(CVDisplayLinkRef link,const CVTimeStamp *inNow,cons
   fflush(stdout);
  }
 }
+-(void)applyScan{
+ if(!windowQueue)return;
+ WindowSnapshot s;int ready=0;
+ pthread_mutex_lock(&windowLock);
+ if(windowReady){s=windowPending;windowReady=0;windowHave=1;windowCurrent=s;ready=1;}
+ pthread_mutex_unlock(&windowLock);
+ if(!ready)return;
+ double a=CACurrentMediaTime();
+ if(!bench||benchReal)surfaces(s.items,s.count);
+ double b=CACurrentMediaTime();
+ if(traceFp)fprintf(traceFp,"WIN seq=%ld t=%.6f scan_ms=%.3f age_ms=%.3f count=%d apply_ms=%.3f\n",traceSeq++,b,s.scanMs,(b-s.scanAt)*1000,s.count,(b-a)*1000);
+}
 -(void)refresh{
  top=NSMaxY(NSScreen.screens.firstObject.frame);
  NSScreen *s=bench?NSScreen.mainScreen:(holding?atPoint(NSEvent.mouseLocation):(_panel.screen?:NSScreen.mainScreen));
  RectD r=convert(s.visibleFrame);
  double t0=CACurrentMediaTime();
- RectD e=windowEdge(r);
+ [self applyScan];
+ windowScanRequest(r);
  double t1=CACurrentMediaTime();
  // Benchmark runs never show the panel. Give the hidden run a stable ledge so
- // the on-ledge refresh cadence is reproducible; real scans above stay measured.
- if(bench){Ledge fake={{r.l+200,r.t+260,r.r-200,r.t+700},777777};e=fake.box;surfaces(&fake,1);}
+ // the on-ledge refresh cadence is reproducible; real window scans above stay measured.
+ RectD e;
+ if(bench&&!benchReal){Ledge fake={{r.l+200,r.t+260,r.r-200,r.t+700},777777};e=fake.box;surfaces(&fake,1);}
+ else e=windowHave?windowCurrent.first:(RectD){0};
  environment(r,e,1);
  double t2=CACurrentMediaTime();
  if(traceFp)fprintf(traceFp,"ENV seq=%ld t=%.6f scan_ms=%.3f env_ms=%.3f ledge=%d\n",traceSeq++,t2,(t1-t0)*1000,(t2-t1)*1000,on_ledge());
@@ -316,6 +356,7 @@ static CVReturn displayFired(CVDisplayLinkRef link,const CVTimeStamp *inNow,cons
 -(void)apply:(NSMenuItem*)item{[self performID:(int)item.tag];[self paint];}
 -(void)paint{
  [_timer invalidate];if(menuOpen||barOpen)return;
+ [self applyScan];
  double now=CACurrentMediaTime();
  double gap=now-prev;
  if(now>=checkAt)[self refresh];
@@ -386,6 +427,7 @@ int main(int argc,char** argv){
   NSApplication *app=NSApplication.sharedApplication;
   [app setActivationPolicy:NSApplicationActivationPolicyAccessory];
   bench=argc==2&&!strcmp(argv[1],"--bench");
+  benchReal=bench&&getenv("BALA_BENCH_REAL")!=NULL;
   const char *tp=getenv("BALA_TRACE");
   if(tp&&*tp)traceFp=fopen(tp,"a");
   if(traceFp)setvbuf(traceFp,NULL,_IOLBF,0);
