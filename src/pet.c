@@ -1,3 +1,4 @@
+#include <string.h>
 #include "pet.h"
 #include "anim.h"
 typedef unsigned char Byte;
@@ -5,6 +6,14 @@ typedef unsigned int Word;
 #define MAXDIM 1024
 static const Byte *atlas;
 static Word source[RES*RES];
+#ifdef BALA_BLEND
+#ifndef BLEND_MS
+#define BLEND_MS 25
+#endif
+static Word sourcePrev[RES*RES],mixBuffer[RES*RES];
+static int mixFrom=-1,mixDrawn;
+static double mixK=1,mixDrawnK=1,mixStep;
+#endif
 #ifndef BALA_NATIVE_PLATE
 static Word pixels[MAXDIM*MAXDIM];
 #else
@@ -65,7 +74,41 @@ static double soft(double x){x=bound(x,0,1);return x*x*(3-2*x);}
 static __attribute__((unused)) double cycle(double x){double p=x-(int)x;return p<.5?soft(p*2)*2-1:1-soft(p*2-1)*2;}
 // A displayed cat is always one complete plate, exactly as decoded.
 // Only the final window size and whole-frame facing affect presentation.
+#ifdef BALA_BLEND
+static int blendOk(int a,int b){
+ if(a<0||b<0)return 0;
+ int ga=a>=F_PASS8&&a<=F_PASS7,gb=b>=F_PASS8&&b<=F_PASS7;
+ if(ga&&gb)return 1;
+ return a>=SWISH0&&b>=SWISH0;
+}
+#endif
 static void render(int idx,int dir,int dim){
+#ifdef BALA_BLEND
+ int blending=(mixFrom>=0&&mixK<1);
+ f.dirty=(idx!=plate||dim!=oldSize||dir!=oldFacing||blending!=mixDrawn||(blending&&mixK!=mixDrawnK));
+ if(!f.dirty)return;
+#ifdef BALA_NATIVE_PLATE
+ boxValid=0;
+#endif
+ if(idx!=plate){
+  int fade=plate>=0&&idx>=0&&dim==oldSize&&dir==oldFacing&&blendOk(plate,idx);
+  if(fade)memcpy(sourcePrev,mixDrawn?mixBuffer:source,sizeof sourcePrev);
+  if(!unpack(idx)){
+#ifdef BALA_NATIVE_PLATE
+   plate=oldIndex=-1; // a damaged block may have left a partial decode
+#endif
+   f.dirty=0;mixFrom=-1;mixK=1;mixDrawn=0;mixDrawnK=1;return;
+  }
+  if(fade){mixFrom=plate;mixK=mixStep<1?mixStep:1;}else{mixFrom=-1;mixK=1;}
+ }
+ blending=(mixFrom>=0&&mixK<1);
+ if(blending){
+  Word k=mixK>=1?256:mixK<=0?0:(Word)(mixK*256+.5);
+  for(int i=0;i<RES*RES;i++)mixBuffer[i]=lerp(sourcePrev[i],source[i],k);
+ }
+ plate=oldIndex=idx;oldFacing=dir;oldSize=dim;
+ mixDrawn=blending;mixDrawnK=mixK;
+#else
  f.dirty=(idx!=plate||dim!=oldSize||dir!=oldFacing);
  if(!f.dirty)return;
 #ifdef BALA_NATIVE_PLATE
@@ -78,12 +121,17 @@ static void render(int idx,int dir,int dim){
   f.dirty=0;return;
  }
  plate=oldIndex=idx;oldFacing=dir;oldSize=dim;
+#endif
 #ifndef BALA_NATIVE_PLATE
  static int coord[MAXDIM];
  for(int x=0;x<dim;x++)coord[x]=(int)bound(((2*x+1)*RES*128)/dim-128,0,(RES-1)*256-1);
+ const Word *img=source;
+#ifdef BALA_BLEND
+ if(mixDrawn)img=mixBuffer;
+#endif
  for(int y=0;y<dim;y++){
   int sy=coord[y]>>8,dy=coord[y]&255;
-  const Word *row=source+sy*RES;
+  const Word *row=img+sy*RES;
   for(int x=0;x<dim;x++){
    int sx=coord[x]>>8,dx=coord[x]&255;
    Word a=row[sx],b=row[sx+1],c=row[RES+sx],d=row[RES+sx+1];
@@ -436,7 +484,11 @@ int start_pet(const Byte *data,unsigned long long length,RectD r,double dpi){
  int total=BLOCKS;
  if(!data||length<4u*(total+1)||number(data)!=4u*(total+1)||number(data+total*4)!=length)return 0;
  for(int i=0;i<total;i++)if(number(data+4*i)>=number(data+4*i+4))return 0;
- grooming=0;dueG=clockS+5+variation()*8;quietMode=napCycle=0;blinkAt=clockS+1.65;caress=blinkEnd=0;seated=tailPose=tailGoal=0;atlas=data;plate=oldIndex=-1;work=r;scale=dpi;resizePet();cx=r.l+(r.r-r.l)*.78;baseY=r.b;
+ grooming=0;dueG=clockS+5+variation()*8;quietMode=napCycle=0;blinkAt=clockS+1.65;caress=blinkEnd=0;seated=tailPose=tailGoal=0;atlas=data;plate=oldIndex=-1;
+#ifdef BALA_BLEND
+ mixFrom=-1;mixK=1;mixDrawn=0;mixDrawnK=1;mixStep=0;
+#endif
+ work=r;scale=dpi;resizePet();cx=r.l+(r.r-r.l)*.78;baseY=r.b;
 #ifndef BALA_NATIVE_PLATE
  f.pixels=(const Byte*)pixels;
 #endif
@@ -556,6 +608,10 @@ static void next(void){
 }
 Frame tick(double dt,double mx,double my){
  dt=bound(dt,0,.5);clockS+=dt;
+#ifdef BALA_BLEND
+ mixStep=dt/(BLEND_MS/1000.0);
+ if(mixFrom>=0&&mixK<1){mixK+=mixStep;if(mixK>1)mixK=1;}
+#endif
  // A new chase command arrives without pointer coordinates. When its
  // first sample is already far away, route from the current pose straight
  // into pursuit instead of finishing the return to idle and starting over.
@@ -725,7 +781,13 @@ Frame tick(double dt,double mx,double my){
  f.delay=grooming?15:profile(attentionPose)&&attentionPose!=requestedPose?16:mode==DOZE?(int)bound((breathAt-clockS)*1000+1,18,110):mode==REST?62:mode==LOOK?(attentionPose==requestedPose?25:16):(mode==STRIDE||mode==DASH||mode==FLY||drag)?15:25;
  return f;
 }
-const unsigned char *full_resolution(void){return (const Byte*)source;}
+const unsigned char *full_resolution(void){
+#ifdef BALA_BLEND
+ return (const Byte*)((mixFrom>=0&&mixK<1)?mixBuffer:source);
+#else
+ return (const Byte*)source;
+#endif
+}
 int mirrored(void){return oldFacing<0;}
 
 int on_ledge(void){return place==EDGE||(mode==FLY&&landing==EDGE);}
